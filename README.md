@@ -40,6 +40,31 @@ Additionally make sure a folder named 'petrichor-templates` has been populated w
 ### Dev server
 - execute `bun run preview -- --host`
 
+### Web studio: /new, /edit, /play
+
+`/new` makes an app and opens it at `/edit?p=<edit id>`: the app's files, a
+code editor, and the engine running it (each save reloads it with the
+engine's `reload`). `/play?p=<play id>` plays one, locked: the smaller player
+build under the sandbox policy. Running `new <name>` in the engine's console
+lands on `/new` too. The server side is `src/projects.rs`.
+
+Each app is a folder in `petrichor-projects/` named by a random number. The
+edit link carries a second random number, so a play link can't edit. Anyone
+with the edit link can (there are no accounts). Paths are checked against a
+fixed list of folders and file types, file contents are checked against their
+type, and each app is held to 32 MB and 256 files.
+
+Deploying it, next to the server binary:
+- `petrichor-dist/engine/`: in the engine repo, `just web-site
+  <here>/petrichor-dist/engine` (studio and player builds).
+- `petrichor-new-app/`: `chor new petrichor-new-app`, the app every new one
+  starts as. Remake it when the engine's codex changes.
+- `petrichor-projects/`: made on first run; this is the data. Back it up.
+
+Locally: `PETRICHOR_HOST=localhost:8080 cargo run`, then
+`http://localhost:8080/new` (`.app` is https-only in browsers, so the real
+name can't point at a dev box).
+
 ## Backend
 
 rust built axum and tower based server replaces old Node.js runtime for original site, socket integrations coming soon

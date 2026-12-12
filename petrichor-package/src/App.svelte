@@ -112,6 +112,8 @@
     <a href="https://makeavoy.itch.io/petrichor64">
       <PIcon>download</PIcon>
     </a>
+    <!-- make an app right here: the web studio (/new opens /edit) -->
+    <a href="/new" class="new-app" title="make a new app in the browser">new app</a>
     <!-- <PIcon>download</PIcon> -->
     <!-- </SvelteTooltip> -->
 
@@ -173,6 +175,13 @@
     display: block !important;
     width: auto !important;
     position: static !important;
+  }
+  .new-app {
+    color: white;
+    text-decoration: none;
+    margin-left: 0.8em;
+    padding: 0.2em 0.5em;
+    border: 2px solid currentColor;
   }
   :global(.default-tip) {
     transform: translate(25%, 0);

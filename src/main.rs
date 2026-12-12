@@ -16,6 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
+mod projects;
+
 #[tokio::main]
 async fn main() {
     let default_address = [127, 0, 0, 1];
@@ -65,6 +67,13 @@ async fn main() {
                 |Host(hostname): Host,
                  ConnectInfo(peer): ConnectInfo<SocketAddr>,
                  request: Request<Body>| async move {
+                    // PETRICHOR_HOST: another host that's the petrichor site too
+                    // (e.g. `localhost:8080` to try it locally: .app is https-only
+                    // in browsers, so the real name can't be pointed at a dev box)
+                    let local = std::env::var("PETRICHOR_HOST").ok();
+                    if local.as_deref() == Some(hostname.as_str()) {
+                        return petrichor_serve().oneshot(request).await;
+                    }
                     // the Host header can carry a port
                     match hostname.split(':').next().unwrap_or("") {
                         "petrichor64.app" => petrichor_serve().oneshot(request).await,
@@ -174,8 +183,14 @@ fn petrichor_serve() -> Router {
     let serve_dir =
         ServeDir::new("petrichor-dist").not_found_service(ServeFile::new("404/index.html"));
     let templates = ServeDir::new("petrichor-templates");
+    // the app's own routes: the page reads the project from the query
+    let page = || ServeFile::new("petrichor-dist/index.html");
     Router::new()
         .route("/health", get(|| async { "ok" }))
+        .nest("/api", projects::router())
+        .route_service("/new", page())
+        .route_service("/edit", page())
+        .route_service("/play", page())
         .nest_service("/templates", templates)
         .fallback_service(serve_dir)
 }
@@ -994,10 +1009,14 @@ async fn serve(app: Router, port: u16, address: [u8; 4], pems: Option<(String, S
         }
     } else {
         println!("serving without tls on localhost:{}", port);
-        axum_server::bind(SocketAddr::from((address, port)))
+        // a port that can't be had (443 without root, on a dev box) is said
+        // and skipped, so the other one still serves
+        if let Err(e) = axum_server::bind(SocketAddr::from((address, port)))
             .serve(app.into_make_service_with_connect_info::<SocketAddr>())
             .await
-            .unwrap();
+        {
+            println!("not serving on port {}: {}", port, e);
+        }
     }
 }
 
