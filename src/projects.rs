@@ -46,8 +46,11 @@ const MAX_PROJECT: u64 = 32 * 1024 * 1024;
 const MAX_FILES: usize = 256;
 /// The engine's texture atlas is 2048 square: a bigger image can't load.
 const MAX_IMAGE_SIDE: u32 = 2048;
-/// New projects one address may make in an hour.
+/// New projects one address (an IPv6 /64) may make in an hour.
 const NEW_PER_HOUR: usize = 20;
+/// New projects everyone together may make in an hour: rotating addresses
+/// (an IPv6 /64 is billions) mustn't let one person fill the disk.
+const ALL_NEW_PER_HOUR: usize = 200;
 
 /// The folders of an app and the files each takes.
 const FOLDERS: &[(&str, &[&str])] = &[
@@ -182,7 +185,7 @@ impl Projects {
         }
     }
 
-    /// Room for one more project from `ip`.
+    /// Room for one more project from `ip`, and for one more at all.
     fn may_make(&self, ip: IpAddr) -> bool {
         let Ok(mut made) = self.made.lock() else {
             return false;
@@ -192,12 +195,31 @@ impl Projects {
             v.retain(|t| t.elapsed() < hour);
             !v.is_empty()
         });
-        let v = made.entry(ip).or_default();
+        if made.values().map(Vec::len).sum::<usize>() >= ALL_NEW_PER_HOUR {
+            return false;
+        }
+        let v = made.entry(rate_key(ip)).or_default();
         if v.len() >= NEW_PER_HOUR {
             return false;
         }
         v.push(Instant::now());
         true
+    }
+}
+
+/// Who a rate limit counts: an IPv4 address, or an IPv6 address's /64,
+/// which one person usually holds whole. A v4 address mapped into v6 is the
+/// v4 address.
+fn rate_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let s = v6.segments();
+                IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        },
+        v4 => v4,
     }
 }
 
@@ -369,8 +391,19 @@ fn copy_template(from: &std::path::Path, to: &std::path::Path) -> std::io::Resul
 async fn make(
     State(p): State<Shared>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     body: Option<Json<NewBody>>,
 ) -> Response {
+    // Only a JSON post: a page on another site can send a form or plain
+    // text here without the browser asking first, but not JSON, so this
+    // keeps other sites from making apps from their visitors' addresses.
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"));
+    if !json {
+        return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "send json");
+    }
     if !p.may_make(addr.ip()) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "too many new apps for now, try later");
     }
@@ -590,6 +623,19 @@ mod tests {
         huge.extend_from_slice(&100_000u32.to_be_bytes());
         huge.extend_from_slice(&16u32.to_be_bytes());
         assert!(content_ok(&png, &huge).is_err(), "a decompression bomb's header");
+    }
+
+    #[test]
+    fn rate_limits_count_a_v6_64_as_one() {
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
+        let c: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(rate_key(a), rate_key(b));
+        assert_ne!(rate_key(a), rate_key(c));
+        let v4: IpAddr = "203.0.113.7".parse().unwrap();
+        let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+        assert_eq!(rate_key(mapped), v4);
+        assert_eq!(rate_key(v4), v4);
     }
 
     #[test]

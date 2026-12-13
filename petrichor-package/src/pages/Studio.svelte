@@ -48,14 +48,25 @@
     rememberEdit(id, play, name);
   }
 
+  // The server's own rule (projects.rs `app_path`): icon.png, or one known
+  // folder and one plain name. Checked here too, since the path goes into a
+  // URL and a browser resolves `..` (and `%2e%2e`) in one before sending it.
+  const appPath = /^(icon\.png|(scripts|assets|sounds)\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})$/;
+  const fileUrl = (path: string) =>
+    `${api}/file/${path.split("/").map(encodeURIComponent).join("/")}`;
+
   // One request at a time, in the order the engine wrote, so two saves of
   // one file can't land out of order.
   let queue: Promise<unknown> = Promise.resolve();
   function send(path: string, init: RequestInit): Promise<boolean> {
+    if (!appPath.test(path) || path.includes("..")) {
+      say(`${path}: not a file an app keeps`);
+      return Promise.resolve(false);
+    }
     pending++;
     const done = queue.then(async () => {
       try {
-        const r = await fetch(`${api}/file/${path}`, init);
+        const r = await fetch(fileUrl(path), init);
         if (!r.ok) say(`${path}: ${await r.text()}`);
         return r.ok;
       } catch {

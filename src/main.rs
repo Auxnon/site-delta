@@ -203,13 +203,21 @@ fn petrichor_serve() -> Router {
 /// still embed and be embedded freely.
 async fn isolate(request: Request<Body>, next: axum::middleware::Next<Body>) -> axum::response::Response {
     let path = request.uri().path();
-    let isolated = path.trim_end_matches('/') == "/edit" || path.starts_with("/engine/studio/");
+    let edit = path.trim_end_matches('/') == "/edit";
+    let isolated = edit || path.starts_with("/engine/studio/");
     let mut response = next.run(request).await;
+    let h = response.headers_mut();
     if isolated {
-        let h = response.headers_mut();
         h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
         h.insert("cross-origin-embedder-policy", HeaderValue::from_static("require-corp"));
         h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    }
+    // The edit link is the key to the app: never send it on as a referrer,
+    // and never let another site frame the page (clickjacking).
+    if edit {
+        h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+        h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        h.insert("content-security-policy", HeaderValue::from_static("frame-ancestors 'none'"));
     }
     response
 }
