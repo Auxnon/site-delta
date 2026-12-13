@@ -1,11 +1,14 @@
 <script lang="ts">
-  // /edit?p=<edit id>: the web studio. The app's files on the left, edited
-  // here and saved to the project's folder on the server; the engine on the
-  // right runs the app, and each save reloads it with the engine's own
-  // `reload`. The engine's `new` lands on /new, which makes another app.
+  // /edit?p=<edit id>: the web studio. The engine runs the app, and its own
+  // tools edit it (Ctrl+E code, Ctrl+P images, Ctrl+M models, Ctrl+T tiles,
+  // Ctrl+N sound, or the strip under the console). Whatever a tool writes
+  // comes out of the engine as a `file` event, which this page saves to the
+  // project's folder on the server. The side bar lists the files, adds new
+  // ones and deletes them. The engine's `new` lands on /new.
   //
-  // The engine's own tools (Ctrl+E/P/M/T) don't run on the web yet, so
-  // editing happens on this page for now.
+  // The tools wait on the page through shared memory, so this page and the
+  // studio build are served cross-origin isolated (COOP/COEP); the site's
+  // server sends the headers.
   import { onMount } from "svelte";
   import { loadEngine, moduleUrl, projectId, rememberEdit } from "../lib/engine";
 
@@ -13,24 +16,20 @@
 
   const id = projectId();
   const api = `/api/edit/${id}`;
+  const isolated = typeof crossOriginIsolated !== "undefined" && crossOriginIsolated;
 
   let name = "";
   let play = "";
   let files: FileInfo[] = [];
-  let current = "";
-  let text = "";
-  let saved = "";
-  let preview = "";
   let note = "";
   let error = "";
   let ready = false;
-  let el: any;
+  // bumped to start the engine again, after a change it didn't make itself
+  let run = 0;
+  let pending = 0;
   let upload: HTMLInputElement;
 
-  $: dirty = isText(current) && text !== saved;
   $: playLink = play ? `${location.origin}/play?p=${play}` : "";
-
-  const isText = (p: string) => p.endsWith(".lua");
 
   function say(s: string) {
     note = s;
@@ -49,66 +48,58 @@
     rememberEdit(id, play, name);
   }
 
-  async function open(path: string) {
-    if (dirty && !confirm(`${current} isn't saved. Leave it?`)) return;
-    if (preview) URL.revokeObjectURL(preview);
-    preview = "";
-    current = path;
-    const r = await fetch(`${api}/file/${path}`);
-    if (!r.ok) {
-      say(`couldn't open ${path}`);
-      return;
-    }
-    if (isText(path)) {
-      text = await r.text();
-      saved = text;
-    } else {
-      text = saved = "";
-      if (path.endsWith(".png")) preview = URL.createObjectURL(await r.blob());
-    }
+  // One request at a time, in the order the engine wrote, so two saves of
+  // one file can't land out of order.
+  let queue: Promise<unknown> = Promise.resolve();
+  function send(path: string, init: RequestInit): Promise<boolean> {
+    pending++;
+    const done = queue.then(async () => {
+      try {
+        const r = await fetch(`${api}/file/${path}`, init);
+        if (!r.ok) say(`${path}: ${await r.text()}`);
+        return r.ok;
+      } catch {
+        say(`${path}: couldn't reach the server`);
+        return false;
+      } finally {
+        pending--;
+      }
+    });
+    queue = done;
+    return done;
   }
 
-  async function put(path: string, body: BodyInit): Promise<boolean> {
-    const r = await fetch(`${api}/file/${path}`, { method: "PUT", body });
-    if (!r.ok) {
-      say(`${path}: ${await r.text()}`);
-      return false;
-    }
-    return true;
+  let relist: ReturnType<typeof setTimeout> | undefined;
+  function listSoon() {
+    clearTimeout(relist);
+    relist = setTimeout(() => list().catch(() => {}), 300);
   }
 
-  /** Save, then reload the app the way Ctrl+R does. */
-  async function save() {
-    if (!dirty) return;
-    const body = text;
-    if (await put(current, body)) {
-      saved = body;
-      await list();
-      el?.command("reload");
-      say(`saved ${current}`);
-    }
+  /** A tool wrote a file (or removed one, `data` null): keep it. */
+  async function onFile(e: CustomEvent) {
+    const { path, data } = e.detail ?? {};
+    if (typeof path !== "string") return;
+    const ok = data
+      ? await send(path, { method: "PUT", body: data })
+      : await send(path, { method: "DELETE" });
+    if (ok) say(data ? `saved ${path}` : `deleted ${path}`);
+    listSoon();
   }
 
-  async function remove() {
-    if (!current || !confirm(`Delete ${current}?`)) return;
-    const r = await fetch(`${api}/file/${current}`, { method: "DELETE" });
-    if (r.ok) {
-      say(`deleted ${current}`);
-      current = text = saved = "";
-      await list();
-      el?.command("reload");
-    }
+  // The engine's `new`: no folder to make in a browser, so make a project.
+  function onNew(e: CustomEvent) {
+    location.href = `/new?name=${encodeURIComponent(e.detail ?? "")}`;
   }
 
-  async function newScript() {
-    const n = prompt("script name (letters, numbers, - and _)", "thing");
-    if (!n) return;
-    const path = `scripts/${n.replace(/\.lua$/, "")}.lua`;
-    if (files.some((f) => f.path === path)) return open(path);
-    if (await put(path, "-- " + n + "\n")) {
-      await list();
-      await open(path);
-    }
+  function engine(el: HTMLElement) {
+    el.addEventListener("file", onFile);
+    el.addEventListener("new", onNew);
+    return {
+      destroy() {
+        el.removeEventListener("file", onFile);
+        el.removeEventListener("new", onNew);
+      },
+    };
   }
 
   /** Files go where the engine looks for their kind. */
@@ -120,30 +111,32 @@
     return null;
   }
 
+  // The engine holds the app's files in memory and only learns of its own
+  // writes, so a change made here starts it again from the server's copy.
   async function uploaded() {
+    let added = false;
     for (const f of Array.from(upload.files ?? [])) {
       const folder = folderFor(f.name);
       if (!folder) {
         say(`${f.name}: not a file an app takes (lua, png, glb, chunk, ogg)`);
         continue;
       }
-      if (await put(`${folder}/${f.name}`, f)) say(`added ${f.name}`);
+      if (await send(`${folder}/${f.name}`, { method: "PUT", body: f })) {
+        say(`added ${f.name}`);
+        added = true;
+      }
     }
     upload.value = "";
     await list();
-    el?.command("reload");
+    if (added) run++;
   }
 
-  function keys(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key === "s") {
-      e.preventDefault();
-      save();
-    } else if (e.key === "Tab" && e.target instanceof HTMLTextAreaElement) {
-      e.preventDefault();
-      const t = e.target;
-      const a = t.selectionStart;
-      text = text.slice(0, a) + "\t" + text.slice(t.selectionEnd);
-      requestAnimationFrame(() => (t.selectionStart = t.selectionEnd = a + 1));
+  async function remove(path: string) {
+    if (!confirm(`Delete ${path}?`)) return;
+    if (await send(path, { method: "DELETE" })) {
+      say(`deleted ${path}`);
+      await list();
+      run++;
     }
   }
 
@@ -152,16 +145,9 @@
     say("play link copied");
   }
 
-  // The engine's `new`: no folder to make in a browser, so make a project.
-  function onNew(e: CustomEvent) {
-    location.href = `/new?name=${encodeURIComponent(e.detail ?? "")}`;
-  }
-
-  $: if (el) el.addEventListener("new", onNew);
-
   onMount(async () => {
     window.addEventListener("beforeunload", (e) => {
-      if (dirty) e.preventDefault();
+      if (pending > 0) e.preventDefault();
     });
     if (!id) {
       error = "no app named: /edit?p=<id>, or make one at /new";
@@ -171,15 +157,11 @@
       await list();
       await loadEngine("studio");
       ready = true;
-      const main = files.find((f) => f.path === "scripts/main.lua");
-      if (main) await open(main.path);
     } catch (e) {
       error = e.message;
     }
   });
 </script>
-
-<svelte:window on:keydown={keys} />
 
 {#if error}
   <p class="note big">{error}</p>
@@ -189,18 +171,31 @@
       <div class="bar">
         <b>{name}</b>
         <span class="tools">
-          <button on:click={newScript} title="new script">+lua</button>
           <button on:click={() => upload.click()} title="add png, glb, chunk, ogg or lua">add</button>
           <input type="file" multiple hidden bind:this={upload} on:change={uploaded} />
         </span>
       </div>
       <ul>
         {#each files as f}
-          <li class:on={f.path === current}>
-            <button on:click={() => open(f.path)}>{f.path}</button>
+          <li>
+            <span>{f.path}</span>
+            {#if f.path !== "scripts/main.lua"}
+              <button class="x" on:click={() => remove(f.path)} title="delete {f.path}">×</button>
+            {/if}
           </li>
         {/each}
       </ul>
+      <p class="note">{pending > 0 ? "saving…" : note}</p>
+      {#if !isolated}
+        <p class="note">
+          This page isn't cross-origin isolated, so the tools can't read or
+          save the app here.
+        </p>
+      {/if}
+      <p class="hint">
+        Ctrl+E code, Ctrl+P images, Ctrl+M models, Ctrl+T tiles, Ctrl+N
+        sound; Ctrl+R runs what's saved. What the tools save is kept here.
+      </p>
       <div class="bar">
         {#if playLink}
           <button on:click={copyPlay} title={playLink}>copy play link</button>
@@ -213,34 +208,16 @@
         to let people play it.
       </p>
     </aside>
-    <section class="edit">
-      <div class="bar">
-        <span>{current}{dirty ? " *" : ""}</span>
-        <span class="tools">
-          {#if note}<span class="note">{note}</span>{/if}
-          <button on:click={save} disabled={!dirty}>save</button>
-          <button on:click={() => el?.command("reload")}>reload</button>
-          {#if current && current !== "scripts/main.lua"}
-            <button on:click={remove}>delete</button>
-          {/if}
-        </span>
-      </div>
-      {#if isText(current)}
-        <textarea bind:value={text} spellcheck="false" />
-      {:else if preview}
-        <div class="preview"><img src={preview} alt={current} /></div>
-      {:else if current}
-        <p class="hint">{current} can't be edited here: add a new one to replace it.</p>
-      {/if}
-    </section>
     <section class="run">
       {#if ready}
-        <petrichor-64
-          bind:this={el}
-          module={moduleUrl("studio")}
-          cart={`${api}/cart`}
-          policy={'{"files":null}'}
-        />
+        {#key run}
+          <petrichor-64
+            use:engine
+            module={moduleUrl("studio")}
+            cart={`${api}/cart`}
+            policy={'{"files":null}'}
+          />
+        {/key}
       {/if}
     </section>
   </div>
@@ -251,7 +228,7 @@
     position: fixed;
     inset: 0;
     display: grid;
-    grid-template-columns: 14em minmax(20em, 1fr) minmax(20em, 1.2fr);
+    grid-template-columns: 16em 1fr;
     background: #0b1e2b;
     color: #cde;
     font-family: dafont, monospace;
@@ -262,25 +239,27 @@
     border-right: 1px solid #2e5566;
     min-height: 0;
   }
+  li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.2em 0.6em;
+    word-break: break-all;
+  }
+  .x {
+    border: 0;
+    background: none;
+    opacity: 0.5;
+  }
+  .x:hover {
+    opacity: 1;
+  }
   ul {
     list-style: none;
     margin: 0;
     padding: 0;
     overflow: auto;
     flex: 1;
-  }
-  li button {
-    width: 100%;
-    text-align: left;
-    background: none;
-    border: 0;
-    color: inherit;
-    padding: 0.2em 0.6em;
-    font: inherit;
-    cursor: pointer;
-  }
-  li.on button {
-    background: #1f4a5a;
   }
   .bar {
     display: flex;
@@ -309,36 +288,6 @@
   button:disabled {
     opacity: 0.4;
     cursor: default;
-  }
-  .edit {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    border-right: 1px solid #2e5566;
-  }
-  textarea {
-    flex: 1;
-    background: #0b1e2b;
-    color: #e6eee8;
-    border: 0;
-    padding: 0.6em;
-    font-family: monospace;
-    font-size: 14px;
-    tab-size: 4;
-    resize: none;
-    outline: none;
-  }
-  .preview {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .preview img {
-    image-rendering: pixelated;
-    width: 50%;
-    max-width: 512px;
   }
   .run {
     min-width: 0;

@@ -193,6 +193,25 @@ fn petrichor_serve() -> Router {
         .route_service("/play", page())
         .nest_service("/templates", templates)
         .fallback_service(serve_dir)
+        .layer(axum::middleware::from_fn(isolate))
+}
+
+/// /edit runs the engine's ultra build, whose tools wait on the page through
+/// a SharedArrayBuffer: only a cross-origin isolated page has one. So /edit
+/// and the studio build's files (its worker script included) go out with
+/// COOP/COEP. Everything else stays unisolated, so /play and the docs can
+/// still embed and be embedded freely.
+async fn isolate(request: Request<Body>, next: axum::middleware::Next<Body>) -> axum::response::Response {
+    let path = request.uri().path();
+    let isolated = path.trim_end_matches('/') == "/edit" || path.starts_with("/engine/studio/");
+    let mut response = next.run(request).await;
+    if isolated {
+        let h = response.headers_mut();
+        h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
+        h.insert("cross-origin-embedder-policy", HeaderValue::from_static("require-corp"));
+        h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    }
+    response
 }
 
 // MakeAvoy.com website

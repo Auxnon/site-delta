@@ -42,9 +42,13 @@ Additionally make sure a folder named 'petrichor-templates` has been populated w
 
 ### Web studio: /new, /edit, /play
 
-`/new` makes an app and opens it at `/edit?p=<edit id>`: the app's files, a
-code editor, and the engine running it (each save reloads it with the
-engine's `reload`). `/play?p=<play id>` plays one, locked: the smaller player
+`/new` makes an app and opens it at `/edit?p=<edit id>`: the engine running
+it, edited with the engine's own tools (Ctrl+E code, Ctrl+P images...), and a
+list of its files to add to or delete from. Each file a tool saves comes out
+of the engine as a `file` event, which the page PUTs to the server. The
+tools need shared memory, so `/edit` and `/engine/studio/` are served
+cross-origin isolated (COOP/COEP, `isolate` in `src/main.rs`) and the studio
+is the engine's ultra build. `/play?p=<play id>` plays one, locked: the smaller player
 build under the sandbox policy. Running `new <name>` in the engine's console
 lands on `/new` too. The server side is `src/projects.rs`.
 
@@ -56,7 +60,8 @@ type, and each app is held to 32 MB and 256 files.
 
 Deploying it, next to the server binary:
 - `petrichor-dist/engine/`: in the engine repo, `just web-site
-  <here>/petrichor-dist/engine` (studio and player builds).
+  <here>/petrichor-dist/engine` (the ultra studio build and the drop-in
+  player).
 - `petrichor-new-app/`: `chor new petrichor-new-app`, the app every new one
   starts as. Remake it when the engine's codex changes.
 - `petrichor-projects/`: made on first run; this is the data. Back it up.
