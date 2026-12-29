@@ -75,9 +75,12 @@ async fn main() {
                         return petrichor_serve().oneshot(request).await;
                     }
                     // the Host header can carry a port
-                    match hostname.split(':').next().unwrap_or("") {
+                    let name = hostname.split(':').next().unwrap_or("");
+                    match name {
                         "petrichor64.app" => petrichor_serve().oneshot(request).await,
-                        SOSH_HOST => Ok(sosh_proxy(client, peer, request).await.into_response()),
+                        SOSH_HOST | SOSH_TEST_HOST => {
+                            Ok(sosh_proxy(client, peer, name, request).await.into_response())
+                        }
                         "share.makeavoy.com" => {
                             proxy_serve(3000, "share.makeavoy.com").oneshot(request).await
                         }
@@ -96,10 +99,14 @@ async fn main() {
     }
 }
 
-// sosh.makeavoy.com: everything goes to the sosh server (Phoenix, in a
-// container on this machine; github.com/Auxnon/sosh, deploy/README.md),
-// websockets included. SOSH_UPSTREAM overrides where it listens.
+// sosh: everything goes to the sosh server (Phoenix, in a container on this
+// machine; github.com/Auxnon/sosh, deploy/README.md), websockets included.
+// SOSH_UPSTREAM overrides where it listens. The live sosh.makeavoy.com is on
+// Google Cloud now (its DNS doesn't come here); this machine runs the test
+// server, sosh-test.makeavoy.com (sosh's deploy/TEST-SERVER.md). Both names
+// reach the sosh here, which is harmless while DNS sends the live one away.
 const SOSH_HOST: &str = "sosh.makeavoy.com";
+const SOSH_TEST_HOST: &str = "sosh-test.makeavoy.com";
 
 fn sosh_upstream() -> String {
     std::env::var("SOSH_UPSTREAM").unwrap_or_else(|_| "127.0.0.1:4000".to_string())
@@ -108,6 +115,7 @@ fn sosh_upstream() -> String {
 async fn sosh_proxy(
     client: hyper::Client<HttpConnector>,
     peer: SocketAddr,
+    host: &str,
     mut request: Request<Body>,
 ) -> Response<Body> {
     let path = request
@@ -144,8 +152,12 @@ async fn sosh_proxy(
         headers.insert("x-real-ip", v);
     }
     headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    // HTTP/2 has no Host header (:authority instead): give sosh the name
+    // that was asked for
     if !headers.contains_key(header::HOST) {
-        headers.insert(header::HOST, HeaderValue::from_static(SOSH_HOST));
+        if let Ok(v) = HeaderValue::from_str(host) {
+            headers.insert(header::HOST, v);
+        }
     }
 
     let mut response = match client.request(request).await {
