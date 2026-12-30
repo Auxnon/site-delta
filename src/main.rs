@@ -87,6 +87,12 @@ async fn main() {
                         "be.makeavoy.com" => {
                             proxy_serve(5173, "be.makeavoy.com").oneshot(request).await
                         }
+                        // the recompiled Gauntlet Legends (deploy/AGENT.md in
+                        // github.com/Auxnon/gauntlet-legends-recomp), which asks
+                        // for an access code itself
+                        "gauntlet.makeavoy.com" => {
+                            proxy_serve(8064, "gauntlet.makeavoy.com").oneshot(request).await
+                        }
                         _ => makeavoy_serve().oneshot(request).await,
                     }
                 },

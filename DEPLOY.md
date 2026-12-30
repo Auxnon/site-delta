@@ -8,6 +8,9 @@ host network:
 - `:443` is HTTPS, with the certificate named in `config.txt`.
 - `:8080` is plain HTTP.
 - Requests for `sosh.makeavoy.com` go to `127.0.0.1:4000`, which is sosh.
+- Requests for `gauntlet.makeavoy.com` go to `127.0.0.1:8064`, the recompiled
+  Gauntlet Legends. Its runbook is `deploy/AGENT.md` in
+  github.com/Auxnon/gauntlet-legends-recomp. Without it running they get a 502.
 - `share.makeavoy.com` (a proxy to a Node app on `:3000`) is in the code but
   not routed; it gets the makeavoy.com site.
   Its runbook is `deploy/AGENT.md` in github.com/Auxnon/sosh.
